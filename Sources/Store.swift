@@ -17,7 +17,9 @@ final class Store: ObservableObject {
 
     @Published var config = Config() { didSet { scheduleSave() } }
     @Published var alerts: [AlertRecord] = []
-    @Published var unread = 0 { didSet { if unread == 0, iconColor != nil { iconColor = nil } } }
+    @Published var unread = 0 {
+        didSet { if unread == 0 { pending.removeAll(); stopInputWatch(); if iconColor != nil { iconColor = nil } } }
+    }
     @Published var trusted = AXIsProcessTrusted()
     @Published var iconColor: NSColor?
     @Published var sounds: [SoundItem] = SoundLibrary.all()
@@ -28,6 +30,10 @@ final class Store: ObservableObject {
     let flasher = Flasher()
     private var saveWork: DispatchWorkItem?
     private var lastEffect: [String: Date] = [:]
+    /// Alerts not yet seen, oldest first, each with the color the bell took for it.
+    private var pending: [(app: String, color: NSColor?)] = []
+    private var inputWatch: Any?
+    private var inputWatchStart = Date()
     private var configURL: URL { Self.dir.appendingPathComponent("config.json") }
     private var historyURL: URL { Self.dir.appendingPathComponent("history.json") }
     private let verbose = ProcessInfo.processInfo.environment["APPCHIME_LOG"] != nil
@@ -43,7 +49,45 @@ final class Store: ObservableObject {
             guard let self, self.config.enabled, let r = self.rule(for: app) else { return false }
             return r.enabled && (self.config.dismissBanners || r.dismissBanner)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self, let front = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self.stopInputWatch()
+            self.markSeen(front)
+        }
         if Self.isDemo { loadDemo() } else { watcher.start() }
+    }
+
+    // MARK: seen when you switch to the app
+    private func isApp(_ front: NSRunningApplication, named name: String) -> Bool {
+        if let b = rule(for: name)?.bundleID, b == front.bundleIdentifier { return true }
+        let names = [front.localizedName, front.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 }
+        return names.contains { $0.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+    }
+    /// Alerts from the app now in front count as seen; the bell falls back to the newest alert still unseen.
+    private func markSeen(_ front: NSRunningApplication) {
+        guard config.clearOnAppFocus, !pending.isEmpty else { return }
+        let before = pending.count
+        pending.removeAll { isApp(front, named: $0.app) }
+        let removed = before - pending.count
+        guard removed > 0 else { return }
+        let rest = pending
+        unread = max(0, unread - removed)          // reaching 0 clears the bell and the list
+        if unread > 0 { pending = rest; iconColor = rest.last(where: { $0.color != nil })?.color }
+        if verbose { print("SEEN front=\(front.localizedName ?? "?") cleared=\(removed) unread=\(unread) bellColored=\(iconColor != nil)"); fflush(stdout) }
+    }
+    /// The app was already in front when it alerted: count it as seen at your next click or keypress there.
+    private func watchInputIfInFront(_ app: String) {
+        guard config.clearOnAppFocus, inputWatch == nil,
+              let front = NSWorkspace.shared.frontmostApplication, isApp(front, named: app) else { return }
+        inputWatchStart = Date()
+        inputWatch = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] _ in
+            guard let self, Date().timeIntervalSince(self.inputWatchStart) > 3 else { return }   // let the bell show first
+            self.stopInputWatch()
+            if let f = NSWorkspace.shared.frontmostApplication { self.markSeen(f) }
+        }
+    }
+    private func stopInputWatch() {
+        if let w = inputWatch { NSEvent.removeMonitor(w); inputWatch = nil }
     }
 
     func loadDemo() {
@@ -129,6 +173,8 @@ final class Store: ObservableObject {
         alerts.insert(rec, at: 0)
         if alerts.count > 200 { alerts.removeLast(alerts.count - 200) }
         unread += 1
+        pending.append((app, nil))
+        watchInputIfInFront(app)
         saveHistory()
 
         guard let r, r.enabled else { return }
@@ -159,9 +205,10 @@ final class Store: ObservableObject {
                       intensity: r.intensity ?? config.intensity, length: r.length ?? config.length, repeats: r.repeats ?? config.repeats)
     }
 
-    /// The menu-bar bell takes the app's color and keeps it until the alert is seen (menu opened).
+    /// The menu-bar bell takes the app's color and keeps it until the alert is seen (menu opened, or its app brought to the front).
     private func blinkIcon(_ c: NSColor) {
         iconColor = c
+        if !pending.isEmpty { pending[pending.count - 1].color = c }
     }
 
     // MARK: apps

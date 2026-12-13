@@ -86,6 +86,8 @@ struct Config: Codable {
     var seenNames: [String] = []
     /// Close banners right after alerting, for every app that has an entry.
     var dismissBanners = false
+    /// Mark an app's alerts as seen when that app comes to the front.
+    var clearOnAppFocus = true
 }
 
 extension Config {
@@ -105,6 +107,7 @@ extension Config {
         listUnconfigured = try c.decodeIfPresent(Bool.self, forKey: .listUnconfigured) ?? listUnconfigured
         seenNames = try c.decodeIfPresent([String].self, forKey: .seenNames) ?? seenNames
         dismissBanners = try c.decodeIfPresent(Bool.self, forKey: .dismissBanners) ?? dismissBanners
+        clearOnAppFocus = try c.decodeIfPresent(Bool.self, forKey: .clearOnAppFocus) ?? clearOnAppFocus
     }
 }
 

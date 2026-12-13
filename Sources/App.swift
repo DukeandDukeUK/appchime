@@ -205,6 +205,7 @@ struct GeneralPane: View {
             }
             Section("Recent Alerts") {
                 Toggle("Show unread count in the menu bar", isOn: $store.config.showBadge)
+                Toggle("Mark an app's alerts as seen when I switch to that app", isOn: $store.config.clearOnAppFocus)
                 Toggle("Show apps I haven't set up", isOn: $store.config.listUnconfigured)
                 Toggle("Include message preview", isOn: $store.config.savePreview)
                 Button("Clear History") { store.clearHistory() }.disabled(store.alerts.isEmpty)
