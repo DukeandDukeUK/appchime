@@ -63,17 +63,28 @@ final class Store: ObservableObject {
         let names = [front.localizedName, front.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 }
         return names.contains { $0.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
     }
-    /// Alerts from the app now in front count as seen; the bell falls back to the newest alert still unseen.
+    /// Alerts from the app now in front are seen: they leave the list, and the bell falls back to the newest alert still unseen.
     private func markSeen(_ front: NSRunningApplication) {
-        guard config.clearOnAppFocus, !pending.isEmpty else { return }
+        guard config.clearOnAppFocus, !(pending.isEmpty && alerts.isEmpty) else { return }
+        var verdict: [String: Bool] = [:]
+        func isFront(_ name: String) -> Bool {
+            if let v = verdict[name] { return v }
+            let v = isApp(front, named: name); verdict[name] = v; return v
+        }
+        let listed = alerts.count
+        alerts.removeAll { isFront($0.app) }
+        if alerts.count != listed { saveHistory() }
         let before = pending.count
-        pending.removeAll { isApp(front, named: $0.app) }
+        pending.removeAll { isFront($0.app) }
         let removed = before - pending.count
-        guard removed > 0 else { return }
-        let rest = pending
-        unread = max(0, unread - removed)          // reaching 0 clears the bell and the list
-        if unread > 0 { pending = rest; iconColor = rest.last(where: { $0.color != nil })?.color }
-        if verbose { print("SEEN front=\(front.localizedName ?? "?") cleared=\(removed) unread=\(unread) bellColored=\(iconColor != nil)"); fflush(stdout) }
+        if removed > 0 {
+            let rest = pending
+            unread = max(0, unread - removed)          // reaching 0 clears the bell
+            if unread > 0 { pending = rest; iconColor = rest.last(where: { $0.color != nil })?.color }
+        }
+        if verbose, removed > 0 || alerts.count != listed {
+            print("SEEN front=\(front.localizedName ?? "?") cleared=\(removed) delisted=\(listed - alerts.count) unread=\(unread) bellColored=\(iconColor != nil)"); fflush(stdout)
+        }
     }
     /// The app was already in front when it alerted: count it as seen at your next click or keypress there.
     private func watchInputIfInFront(_ app: String) {
