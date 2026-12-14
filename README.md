@@ -8,9 +8,10 @@ macOS plays the same alert sound for almost every app, so when something pings y
 
 - **Its own sound per app.** Pick one of the macOS sounds, or choose your own audio file. AppChime copies the file into its own folder, so it keeps working if you move or delete the original.
 - **Volume boost.** Each app has a volume from 10% up to 200%.
-- **A colored screen flash per app.** The flash carries the app's name, so you know who it is even if you only see it from the corner of your eye. Choose from eight styles: Full screen, All edges, Top edge, Bottom edge, Left edge, Right edge, Top & bottom, and Left & right. Brightness (Gentle, Normal, Strong), duration (Short, Medium, Long) and the number of flashes (1 to 5) can be set for all apps and changed per app. The flash appears on every display.
-- **Keyword rules.** For any app, play a different sound (and choose whether to flash) when the notification's title or body contains a word, or matches a pattern you write.
-- **Recent Alerts.** The menu-bar bell lists your latest alerts with an unread count (you can hide the count).
+- **A colored screen flash per app.** The flash carries the app's name, so you know who it is even if you only see it from the corner of your eye. Choose from eight styles: Full screen, All edges, Top edge, Bottom edge, Left edge, Right edge, Top & bottom, and Left & right. Brightness (Gentle, Normal, Strong), duration (Short, Medium, Long) and the number of flashes (1 to 5) can be set for all apps and changed per app. Each app's settings show a small picture of its flash, and a button previews it at full size. The flash appears on every display.
+- **Keyword rules.** For any app, play a different sound (and choose whether to flash) when the notification's title or body contains a word, or matches a pattern you write. Settings warns you if a pattern can't be read.
+- **Recent Alerts.** The menu-bar bell lists your latest alerts with an unread count (you can hide the count). Each alert shows its app's icon, and one button groups the list by app, with a count beside each app, or shows every alert.
+- **History.** Settings has a History page where you can search your recent alerts by app, title or message.
 - **A bell that takes the app's color.** After an alert, the menu-bar bell turns into that app's color until you open the menu or switch to that app. Switching to the app also removes its alerts from the list (you can turn this off).
 - **Dismiss banners automatically.** Optionally close the macOS banner right after AppChime has alerted you, so banners don't pile up. There is a general switch and a switch per app.
 - **"All other apps."** A catch-all entry with its own sound and color, for apps you haven't set up.
@@ -70,7 +71,7 @@ You need the Xcode command line tools.
 ./build.sh install    # also copies it to /Applications
 ```
 
-The script signs the app with the first "Developer ID Application" certificate in your keychain. Set `APPCHIME_SIGN` to use a different signing identity. With no certificate (or `APPCHIME_SIGN=-`) it makes an unsigned local build, which needs the Accessibility permission granted again after each rebuild. `make-icon.swift` draws the app icon, `scripts/make-screenshots.sh` redraws the pictures on this page from made-up demo data, and `release.sh` makes the notarized disk image.
+The script signs the app with the first "Developer ID Application" certificate in your keychain. Set `APPCHIME_SIGN` to use a different signing identity. With no certificate (or `APPCHIME_SIGN=-`) it makes an unsigned local build, which needs the Accessibility permission granted again after each rebuild. `Tests/main.swift` is a self-check of rule matching, bursts of alerts and the saved history (the comment at its top says how to run it). `make-icon.swift` draws the app icon, `scripts/make-screenshots.sh` redraws the pictures on this page from made-up demo data, and `release.sh` makes the notarized disk image.
 
 ## License
 

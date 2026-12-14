@@ -21,6 +21,7 @@ final class Watcher {
     private var lastTrust: Bool?
 
     func start() {
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.health() }
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
             if (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Self.ncBundleID { self?.attach() }
@@ -104,7 +105,10 @@ final class Watcher {
         if incomplete && retry {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.scan(retry: false) }
         }
-        if seen.count > 200 { let cut = Date().addingTimeInterval(-900); seen = seen.filter { $0.value > cut } }
+        if seen.count > 384 {
+            let cut = Date().addingTimeInterval(-900)
+            seen = Dictionary(uniqueKeysWithValues: seen.filter { $0.value > cut }.sorted { $0.value > $1.value }.prefix(256).map { ($0.key, $0.value) })
+        }
     }
 
     /// Presses the banner's own "Close" action (the same as its ✕ button).

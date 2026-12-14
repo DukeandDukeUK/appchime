@@ -26,12 +26,14 @@ final class Store: ObservableObject {
     @Published var pane: Pane? = .general
 
     let watcher = Watcher()
-    let player = SoundPlayer()
+    lazy var player = SoundPlayer()
     let flasher = Flasher()
     private var saveWork: DispatchWorkItem?
     private var lastEffect: [String: Date] = [:]
-    /// Alerts not yet seen, oldest first, each with the color the bell took for it.
-    private var pending: [(app: String, color: NSColor?)] = []
+    /// One counter and last effect per app, regardless of burst length.
+    private struct Pending { var count = 0; var color: NSColor?; var sequence = 0 }
+    private var pending: [String: Pending] = [:]
+    private var sequence = 0
     private var inputWatch: Any?
     private var inputWatchStart = Date()
     private var configURL: URL { Self.dir.appendingPathComponent("config.json") }
@@ -74,13 +76,13 @@ final class Store: ObservableObject {
         let listed = alerts.count
         alerts.removeAll { isFront($0.app) }
         if alerts.count != listed { saveHistory() }
-        let before = pending.count
-        pending.removeAll { isFront($0.app) }
-        let removed = before - pending.count
+        var removed = 0
+        for app in pending.keys.filter(isFront) {
+            removed += pending.removeValue(forKey: app)?.count ?? 0
+        }
         if removed > 0 {
-            let rest = pending
-            unread = max(0, unread - removed)          // reaching 0 clears the bell
-            if unread > 0 { pending = rest; iconColor = rest.last(where: { $0.color != nil })?.color }
+            unread = max(0, unread - removed)
+            iconColor = pending.values.max { $0.sequence < $1.sequence }?.color
         }
         if verbose, removed > 0 || alerts.count != listed {
             print("SEEN front=\(front.localizedName ?? "?") cleared=\(removed) delisted=\(listed - alerts.count) unread=\(unread) bellColored=\(iconColor != nil)"); fflush(stdout)
@@ -136,12 +138,42 @@ final class Store: ObservableObject {
             guard let self else { return }
             let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let d = try? e.encode(self.config) { try? d.write(to: self.configURL, options: .atomic) }
+            self.saveWork = nil
         }
         saveWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
+    private let writer = DispatchQueue(label: "appchime.history", qos: .utility)
+    private var historyWork: DispatchWorkItem?
     private func saveHistory() {
-        if let d = try? JSONEncoder().encode(alerts) { try? d.write(to: historyURL, options: .atomic) }
+        guard historyWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.commitHistory() }
+        historyWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+    private func commitHistory() {
+        historyWork = nil
+        let snapshot = alerts, url = historyURL
+        writer.async {
+            do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) }
+            catch { NSLog("Could not save alert history: %@", error.localizedDescription) }
+        }
+    }
+    func flush() {
+        if historyWork != nil { historyWork?.cancel(); commitHistory() }
+        writer.sync {}
+        if let work = saveWork { work.perform(); saveWork = nil }
+    }
+    private static let expressions: NSCache<NSString, NSRegularExpression> = {
+        let cache = NSCache<NSString, NSRegularExpression>()
+        cache.countLimit = 64
+        return cache
+    }()
+    static func regex(_ pattern: String) -> NSRegularExpression? {
+        if let cached = expressions.object(forKey: pattern as NSString) { return cached }
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return nil }
+        expressions.setObject(re, forKey: pattern as NSString)
+        return re
     }
     func clearHistory() { alerts = []; unread = 0; saveHistory() }
 
@@ -158,7 +190,7 @@ final class Store: ObservableObject {
         case .body: return body.localizedCaseInsensitiveContains(t)
         case .any: return [title, subtitle, body].contains { $0.localizedCaseInsensitiveContains(t) }
         case .regex:
-            guard let re = try? NSRegularExpression(pattern: t, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return false }
+            guard let re = regex(t) else { return false }
             let all = [title, subtitle, body].joined(separator: "\n")
             return re.firstMatch(in: all, range: NSRange(all.startIndex..., in: all)) != nil
         }
@@ -184,7 +216,7 @@ final class Store: ObservableObject {
         alerts.insert(rec, at: 0)
         if alerts.count > 200 { alerts.removeLast(alerts.count - 200) }
         unread += 1
-        pending.append((app, nil))
+        pending[app, default: Pending()].count += 1
         watchInputIfInFront(app)
         saveHistory()
 
@@ -192,13 +224,14 @@ final class Store: ObservableObject {
         // The same app alerting twice within 1.5s (e.g. a banner plus a direct alert) plays once.
         let key = app.lowercased()
         if let t = lastEffect[key], Date().timeIntervalSince(t) < 1.5 { return }
+        if lastEffect.count > 64 { lastEffect = lastEffect.filter { Date().timeIntervalSince($0.value) < 1.5 } }
         lastEffect[key] = Date()
         let hit = r.rules.first { Self.matches($0, title: title, subtitle: subtitle, body: body) }
         if verbose { print("ACTION sound=\(hit?.sound ?? r.sound) soundOn=\(hit != nil || r.soundOn) flash=\(hit?.flash ?? r.flashOn) rule=\(hit?.text ?? "-")"); fflush(stdout) }
         if config.playSounds, hit != nil || r.soundOn { player.play(hit?.sound ?? r.sound, volume: r.volume) }
         let color = NSColor(hex: r.colorHex)
         if hit?.flash ?? r.flashOn, !watcher.displayAsleep { flash(r, name: app) }
-        blinkIcon(color)
+        blinkIcon(color, app: app)
     }
 
     /// Direct alerts from scripts: appchime://alert?app=Visual%20Studio%20Code&title=...&body=...
@@ -217,9 +250,11 @@ final class Store: ObservableObject {
     }
 
     /// The menu-bar bell takes the app's color and keeps it until the alert is seen (menu opened, or its app brought to the front).
-    private func blinkIcon(_ c: NSColor) {
+    private func blinkIcon(_ c: NSColor, app: String) {
         iconColor = c
-        if !pending.isEmpty { pending[pending.count - 1].color = c }
+        sequence += 1
+        pending[app]?.color = c
+        pending[app]?.sequence = sequence
     }
 
     // MARK: apps

@@ -7,21 +7,50 @@ final class SoundPlayer {
     private let eq = AVAudioUnitEQ(numberOfBands: 0)
     private var generation = 0
 
-    init() { engine.attach(node); engine.attach(eq) }
+    private var connected: AVAudioFormat?
+    private let cache = NSCache<NSString, AVAudioPCMBuffer>()
+    init() {
+        cache.countLimit = 8
+        cache.totalCostLimit = 3 * 1024 * 1024
+        engine.attach(node); engine.attach(eq) }
 
     /// volume: 1.0 = normal, up to 2.0 = boosted to 200%.
     func play(_ id: String, volume: Double) {
-        guard let url = SoundLibrary.url(for: id), let file = try? AVAudioFile(forReading: url) else { NSSound.beep(); return }
+        guard let url = SoundLibrary.url(for: id) else { NSSound.beep(); return }
+        var buffer = cache.object(forKey: id as NSString)
+        var stream: AVAudioFile?
+        if buffer == nil {
+            guard let file = try? AVAudioFile(forReading: url) else { NSSound.beep(); return }
+            let f = file.processingFormat
+            let bytes = Double(file.length) * Double(f.channelCount) * 4
+            if file.length > 0, bytes <= 768 * 1024,
+               let pcm = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(file.length)),
+               (try? file.read(into: pcm)) != nil, pcm.frameLength > 0 {
+                buffer = pcm
+                cache.setObject(pcm, forKey: id as NSString, cost: Int(bytes))
+            } else { file.framePosition = 0; stream = file }
+        }
+        guard let format = buffer?.format ?? stream?.processingFormat else { return }
         generation += 1
         let gen = generation
         node.stop()
-        engine.disconnectNodeOutput(node); engine.disconnectNodeOutput(eq)
-        engine.connect(node, to: eq, format: file.processingFormat)
-        engine.connect(eq, to: engine.mainMixerNode, format: file.processingFormat)
+        if connected != format || engine.outputConnectionPoints(for: node, outputBus: 0).isEmpty {
+            engine.stop()
+            engine.disconnectNodeOutput(node); engine.disconnectNodeOutput(eq)
+            engine.connect(node, to: eq, format: format)
+            engine.connect(eq, to: engine.mainMixerNode, format: format)
+            connected = format
+        }
         eq.globalGain = Float(20 * log10(max(min(volume, 2.0), 0.02)))
         do { if !engine.isRunning { try engine.start() } } catch { NSSound(contentsOf: url, byReference: true)?.play(); return }
-        let secs = Double(file.length) / file.processingFormat.sampleRate
-        node.scheduleFile(file, at: nil)
+        let secs: Double
+        if let pcm = buffer {
+            secs = Double(pcm.frameLength) / format.sampleRate
+            node.scheduleBuffer(pcm, at: nil)
+        } else if let file = stream {
+            secs = Double(file.length) / format.sampleRate
+            node.scheduleFile(file, at: nil)
+        } else { return }
         node.play()
         // Stop the audio engine once the sound ends so it doesn't keep the audio hardware awake.
         DispatchQueue.main.asyncAfter(deadline: .now() + secs + 0.4) { [weak self] in
@@ -79,6 +108,9 @@ final class Flasher {
     private var live: [NSWindow] = []
 
     func flash(name: String, color: NSColor, style: FlashStyle, intensity: Intensity, length: FlashLength, repeats: Int) {
+        // A burst must not stack multiple full-screen surfaces per display.
+        for old in live { old.orderOut(nil) }
+        live.removeAll()
         for screen in NSScreen.screens {
             let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.isReleasedWhenClosed = false
@@ -98,8 +130,10 @@ final class Flasher {
     }
 
     private func pulse(_ w: NSWindow, remaining: Int, fade: Double, hold: Double) {
-        NSAnimationContext.runAnimationGroup({ c in c.duration = fade; w.animator().alphaValue = 1 }, completionHandler: {
-            DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
+        guard live.contains(where: { $0 === w }) else { return }
+        NSAnimationContext.runAnimationGroup({ c in c.duration = fade; w.animator().alphaValue = 1 }, completionHandler: { [weak self, weak w] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { [weak self, weak w] in
+                guard let self, let w, self.live.contains(where: { $0 === w }) else { return }
                 NSAnimationContext.runAnimationGroup({ c in c.duration = max(fade, 0.25); w.animator().alphaValue = 0 }, completionHandler: { [weak self] in
                     if remaining > 1 {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.pulse(w, remaining: remaining - 1, fade: fade, hold: hold) }
