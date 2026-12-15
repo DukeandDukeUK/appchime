@@ -78,6 +78,7 @@ struct MenuView: View {
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
             }
+            SavingNotices()
             HStack {
                 Text("Recent Alerts").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
@@ -125,8 +126,8 @@ struct MenuView: View {
                     Spacer()
                     Text((Calendar.current.isDateInToday(a.date) ? Self.time : Self.day).string(from: a.date)).font(.caption).foregroundStyle(.secondary)
                 }
-                if let t = a.title { Text(t).font(.caption).lineLimit(1) }
-                if let b = a.body { Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                if let t = store.title(of: a) { Text(t).font(.caption).lineLimit(1) }
+                if let b = store.body(of: a) { Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             }
             if r == nil {
                 Button("Add") { store.pane = .app(store.addApp(name: a.app, bundleID: nil)); openSettings() }.controlSize(.small)
@@ -140,6 +141,25 @@ struct MenuView: View {
     private func openSettings() {
         openWindow(id: "settings")
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// Shown only when settings or history couldn't be saved, or a damaged settings file was replaced.
+struct SavingNotices: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        if store.configUnsaved || store.historyUnsaved {
+            notice(store.configUnsaved ? "Your latest settings aren't saved." : "Recent alerts aren't being saved.", button: "Retry") { store.retrySaving() }
+        }
+        if let note = store.settingsNote { notice(note, button: "OK") { store.settingsNote = nil } }
+    }
+    private func notice(_ text: String, button: String, action: @escaping () -> Void) -> some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(button, action: action).controlSize(.small)
+        }
     }
 }
 
@@ -194,6 +214,7 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
+            SavingNotices()
             Section {
                 Toggle("AppChime is on", isOn: $store.config.enabled)
                 Toggle("Play sounds", isOn: $store.config.playSounds)
@@ -217,6 +238,13 @@ struct GeneralPane: View {
                 Toggle("Clear an app's alerts when I switch to that app", isOn: $store.config.clearOnAppFocus)
                 Toggle("Show apps I haven't set up", isOn: $store.config.listUnconfigured)
                 Toggle("Include message preview", isOn: $store.config.savePreview)
+                if !store.config.savePreview && store.hasSavedPreviews {
+                    HStack {
+                        Text("Message text saved earlier is hidden.").font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Erase Saved Text") { store.erasePreviews() }
+                    }
+                }
                 Button("Clear History") { store.clearHistory() }.disabled(store.alerts.isEmpty)
             }
             if !store.detected.isEmpty {
@@ -408,16 +436,14 @@ struct HistoryView: View {
                 Button("Clear History") { store.clearHistory() }.disabled(store.alerts.isEmpty)
             }.padding([.horizontal, .top])
             List {
-                ForEach(store.alerts.filter { a in
-                    search.query.isEmpty || [a.app, a.title ?? "", a.body ?? ""].contains { $0.localizedCaseInsensitiveContains(search.query) }
-                }) { a in
+                ForEach(store.alerts(matching: search.query)) { a in
                     let r = store.rule(for: a.app)
                     HStack {
                         AppBadge(name: a.app, bundle: r?.bundleID, hex: r?.colorHex ?? "#8E8E93")
                         VStack(alignment: .leading) {
                             Text(a.app).bold()
-                            if let t = a.title { Text(t) }
-                            if let b = a.body { Text(b).foregroundStyle(.secondary) }
+                            if let t = store.title(of: a) { Text(t) }
+                            if let b = store.body(of: a) { Text(b).foregroundStyle(.secondary) }
                         }
                         Spacer()
                         Text(a.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)

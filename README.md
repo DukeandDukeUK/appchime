@@ -13,11 +13,11 @@ macOS plays the same alert sound for almost every app, so when something pings y
 - **Recent Alerts.** The menu-bar bell lists your latest alerts with an unread count (you can hide the count). Each alert shows its app's icon, and one button groups the list by app, with a count beside each app, or shows every alert.
 - **History.** Settings has a History page where you can search your recent alerts by app, title or message.
 - **A bell that takes the app's color.** After an alert, the menu-bar bell turns into that app's color until you open the menu or switch to that app. Switching to the app also removes its alerts from the list (you can turn this off).
-- **Dismiss banners automatically.** Optionally close the macOS banner right after AppChime has alerted you, so banners don't pile up. There is a general switch and a switch per app.
+- **Dismiss banners automatically.** Optionally close the macOS banner right after AppChime has alerted you, so banners don't pile up. If one app sends several messages within a second and a half, only the first plays (unless a more important keyword rule matches), and the banners that didn't play stay up. There is a general switch and a switch per app.
 - **"All other apps."** A catch-all entry with its own sound and color, for apps you haven't set up.
 - **Apps you haven't set up are ignored** unless you turn on "Show apps I haven't set up" (or the catch-all). Their names are still remembered and offered in Settings, so you can add them with one click.
 - **Add by Name.** For iPhone apps whose notifications show up on your Mac, type the name exactly as it appears at the top of the notification.
-- **Message preview, off by default.** Turn on "Include message preview" to keep the title and the start of the message in the Recent Alerts list.
+- **Message preview, off by default.** Turn on "Include message preview" to keep the title and the start of the message in the Recent Alerts list. Turning it off hides any text saved earlier, and a button erases it.
 - **Start at login.**
 - **Gentle on the battery.** AppChime does nothing between notifications: macOS wakes it when a banner appears. A light self-check runs every 20 seconds while you are using the Mac and every 5 minutes when you are away, and it stops while the display sleeps.
 

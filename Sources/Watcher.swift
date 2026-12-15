@@ -7,14 +7,13 @@ import ApplicationServices
 /// when you're away, and stops completely while the display sleeps.
 final class Watcher {
     static let ncBundleID = "com.apple.notificationcenterui"
-    var onBanner: ((_ app: String, _ title: String, _ subtitle: String, _ body: String) -> Void)?
+    /// Reports a banner. The answer says whether to close it right away.
+    var onBanner: ((_ app: String, _ title: String, _ subtitle: String, _ body: String) -> Bool)?
     var onTrustChange: ((Bool) -> Void)?
-    /// Asked after a banner is reported: should it be closed right away?
-    var shouldDismiss: ((_ app: String) -> Bool)?
 
     private var observer: AXObserver?
     private var pid: pid_t = 0
-    private var seen: [String: Date] = [:]
+    private var tracker = BannerTracker()
     private var scanPending = false
     private var healthTimer: Timer?
     private(set) var displayAsleep = false
@@ -78,7 +77,7 @@ final class Watcher {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
         observer = obs; pid = p
         // Mark banners already on screen as seen so a restart doesn't replay them.
-        for b in banners(in: app) { seen[b.key] = Date() }
+        _ = tracker.update(banners(in: app).filter { !$0.isEmpty }.map(\.item), now: steadyTime())
     }
 
     private func scheduleScan() {
@@ -89,25 +88,24 @@ final class Watcher {
         }
     }
 
-    private struct Banner { var element: AXUIElement; var key: String; var desc: String; var title: String; var subtitle: String; var body: String }
+    private struct Banner {
+        var element: AXUIElement; var item: BannerTracker.Item
+        var isEmpty: Bool { item.desc.isEmpty && item.title.isEmpty && item.body.isEmpty }
+    }
 
     private func scan(retry: Bool) {
         guard pid != 0 else { return }
         let app = AXUIElementCreateApplication(pid)
-        var incomplete = false
-        for b in banners(in: app) where seen[b.key] == nil {
-            if b.desc.isEmpty && b.title.isEmpty && b.body.isEmpty { incomplete = true; continue }
-            seen[b.key] = Date()
+        let all = banners(in: app)
+        let ready = all.filter { !$0.isEmpty }
+        let incomplete = ready.count < all.count
+        for i in tracker.update(ready.map(\.item), now: steadyTime()) {
+            let b = ready[i].item
             let name = Self.appName(desc: b.desc, title: b.title, subtitle: b.subtitle, body: b.body)
-            onBanner?(name, b.title, b.subtitle, b.body)
-            if shouldDismiss?(name) == true { close(b.element) }
+            if onBanner?(name, b.title, b.subtitle, b.body) == true { close(ready[i].element) }
         }
         if incomplete && retry {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.scan(retry: false) }
-        }
-        if seen.count > 384 {
-            let cut = Date().addingTimeInterval(-900)
-            seen = Dictionary(uniqueKeysWithValues: seen.filter { $0.value > cut }.sorted { $0.value > $1.value }.prefix(256).map { ($0.key, $0.value) })
         }
     }
 
@@ -147,7 +145,7 @@ final class Watcher {
                 if role == "AXMenuBar" { continue }
                 let sub = str(c, "AXSubrole")
                 if sub.hasPrefix("AXNotificationCenterBanner") || sub.hasPrefix("AXNotificationCenterAlert") {
-                    var b = Banner(element: c, key: "", desc: str(c, "AXDescription"), title: "", subtitle: "", body: "")
+                    var b = BannerTracker.Item(id: str(c, "AXIdentifier"), desc: str(c, "AXDescription"), title: "", subtitle: "", body: "")
                     for t in children(c) where str(t, "AXRole") == "AXStaticText" {
                         let v = str(t, "AXValue")
                         switch str(t, "AXIdentifier") {
@@ -157,9 +155,7 @@ final class Watcher {
                         default: break
                         }
                     }
-                    let ident = str(c, "AXIdentifier")
-                    b.key = ident.isEmpty ? b.desc : ident
-                    out.append(b)
+                    out.append(Banner(element: c, item: b))
                 } else if role == "AXWindow" || role == "AXGroup" || role == "AXScrollArea" {
                     walk(c, depth + 1)
                 }

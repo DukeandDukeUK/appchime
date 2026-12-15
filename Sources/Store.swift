@@ -24,33 +24,41 @@ final class Store: ObservableObject {
     @Published var iconColor: NSColor?
     @Published var sounds: [SoundItem] = SoundLibrary.all()
     @Published var pane: Pane? = .general
+    /// Set while changes aren't reaching the disk; cleared by the next save that works.
+    @Published private(set) var configUnsaved = false
+    @Published private(set) var historyUnsaved = false
+    /// Tells you once that a damaged settings file was replaced.
+    @Published var settingsNote: String?
 
     let watcher = Watcher()
     lazy var player = SoundPlayer()
     let flasher = Flasher()
     private var saveWork: DispatchWorkItem?
-    private var lastEffect: [String: Date] = [:]
+    private var gate = AlertGate()
+    // Replaced by the self-check, so it can run without sound, flashes or waiting.
+    var now: () -> TimeInterval = steadyTime
+    lazy var playSound: (String, Double) -> Void = { [unowned self] in self.player.play($0, volume: $1) }
+    lazy var showFlash: (AppRule, String) -> Void = { [unowned self] in self.flash($0, name: $1) }
+    lazy var displayAsleep: () -> Bool = { [unowned self] in self.watcher.displayAsleep }
     /// One counter and last effect per app, regardless of burst length.
     private struct Pending { var count = 0; var color: NSColor?; var sequence = 0 }
     private var pending: [String: Pending] = [:]
     private var sequence = 0
     private var inputWatch: Any?
     private var inputWatchStart = Date()
-    private var configURL: URL { Self.dir.appendingPathComponent("config.json") }
-    private var historyURL: URL { Self.dir.appendingPathComponent("history.json") }
+    let configFile = SavedFile<Config>(Store.dir.appendingPathComponent("config.json"), keepsGoodCopy: true, pretty: true)
+    let historyFile = SavedFile<[AlertRecord]>(Store.dir.appendingPathComponent("history.json"), keepsGoodCopy: false, pretty: false)
+    /// APPCHIME_LOG=1 logs what happened without any message text. APPCHIME_LOG=full includes the text.
     private let verbose = ProcessInfo.processInfo.environment["APPCHIME_LOG"] != nil
+    private let logsText = ProcessInfo.processInfo.environment["APPCHIME_LOG"] == "full"
 
     private init() {
         try? FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
-        if let d = try? Data(contentsOf: configURL), let c = try? JSONDecoder().decode(Config.self, from: d) { config = c }
+        loadConfig()
         if verbose { print("LOADED apps=\(config.apps.count) listUnconfigured=\(config.listUnconfigured)"); fflush(stdout) }
-        if let d = try? Data(contentsOf: historyURL), let a = try? JSONDecoder().decode([AlertRecord].self, from: d) { alerts = a }
-        watcher.onBanner = { [weak self] app, title, subtitle, body in self?.handle(app: app, title: title, subtitle: subtitle, body: body) }
+        loadHistory()
+        watcher.onBanner = { [weak self] app, title, subtitle, body in self?.handle(app: app, title: title, subtitle: subtitle, body: body, source: .banner) ?? false }
         watcher.onTrustChange = { [weak self] t in self?.trusted = t }
-        watcher.shouldDismiss = { [weak self] app in
-            guard let self, self.config.enabled, let r = self.rule(for: app) else { return false }
-            return r.enabled && (self.config.dismissBanners || r.dismissBanner)
-        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self, let front = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             self.stopInputWatch()
@@ -132,12 +140,51 @@ final class Store: ObservableObject {
     }
 
     // MARK: persistence
+    private func loadConfig() {
+        switch configFile.load() {
+        case .missing: break
+        case .ok(let c): config = c; configUnsaved = false
+        case .blocked: configUnsaved = true
+        case .damaged(let good):
+            if let good { config = good }
+            settingsNote = good == nil
+                ? "Your settings file was damaged, so AppChime started with default settings. The damaged file was kept."
+                : "Your settings file was damaged. AppChime restored your last saved settings and kept the damaged file."
+            saveConfig()
+        }
+    }
+    private func loadHistory() {
+        switch historyFile.load() {
+        case .missing, .damaged: historyUnsaved = false
+        case .ok(let a):
+            let ids = Set(alerts.map(\.id))
+            alerts = Array((alerts + a.filter { !ids.contains($0.id) }).prefix(200)); historyUnsaved = false
+        case .blocked: historyUnsaved = true
+        }
+    }
+    private func saveConfig() {
+        do { try configFile.save(config); if configUnsaved { configUnsaved = false } }
+        catch { if !configUnsaved { configUnsaved = true }; NSLog("Could not save settings: %@", error.localizedDescription) }
+    }
+    /// Try again after a failed save. A file that couldn't be read before is read first, so it isn't overwritten.
+    func retrySaving() {
+        if configUnsaved {
+            do { try configFile.save(config); configUnsaved = false }
+            catch is SavedFile<Config>.Blocked { loadConfig() }
+            catch { NSLog("Could not save settings: %@", error.localizedDescription) }
+        }
+        if historyUnsaved {
+            writer.sync {}
+            do { try historyFile.save(alerts); historyUnsaved = false }
+            catch is SavedFile<[AlertRecord]>.Blocked { loadHistory(); if !historyUnsaved { saveHistory() } }
+            catch { NSLog("Could not save alert history: %@", error.localizedDescription) }
+        }
+    }
     private func scheduleSave() {
         saveWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let d = try? e.encode(self.config) { try? d.write(to: self.configURL, options: .atomic) }
+            self.saveConfig()
             self.saveWork = nil
         }
         saveWork = w
@@ -153,16 +200,18 @@ final class Store: ObservableObject {
     }
     private func commitHistory() {
         historyWork = nil
-        let snapshot = alerts, url = historyURL
-        writer.async {
-            do { try JSONEncoder().encode(snapshot).write(to: url, options: .atomic) }
-            catch { NSLog("Could not save alert history: %@", error.localizedDescription) }
+        let snapshot = alerts, file = historyFile
+        writer.async { [weak self] in
+            var failed = false
+            do { try file.save(snapshot) }
+            catch { failed = true; NSLog("Could not save alert history: %@", error.localizedDescription) }
+            DispatchQueue.main.async { if let self, self.historyUnsaved != failed { self.historyUnsaved = failed } }
         }
     }
     func flush() {
         if historyWork != nil { historyWork?.cancel(); commitHistory() }
         writer.sync {}
-        if let work = saveWork { work.perform(); saveWork = nil }
+        if let work = saveWork { work.cancel(); saveWork = nil; saveConfig() } else if configUnsaved { saveConfig() }
     }
     private static let expressions: NSCache<NSString, NSRegularExpression> = {
         let cache = NSCache<NSString, NSRegularExpression>()
@@ -175,7 +224,24 @@ final class Store: ObservableObject {
         expressions.setObject(re, forKey: pattern as NSString)
         return re
     }
-    func clearHistory() { alerts = []; unread = 0; saveHistory() }
+    func clearHistory() { alerts = []; unread = 0; historyFile.deleteSetAside(); saveHistory() }
+
+    // MARK: message previews
+    /// Saved text is only shown or searched while previews are on.
+    func title(of a: AlertRecord) -> String? { config.savePreview ? a.title : nil }
+    func body(of a: AlertRecord) -> String? { config.savePreview ? a.body : nil }
+    func alerts(matching query: String) -> [AlertRecord] {
+        query.isEmpty ? alerts : alerts.filter { a in
+            [a.app, title(of: a) ?? "", body(of: a) ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+    var hasSavedPreviews: Bool { alerts.contains { $0.title != nil || $0.body != nil } }
+    /// Removes saved message text but keeps which app alerted and when.
+    func erasePreviews() {
+        alerts = alerts.map { var a = $0; a.title = nil; a.body = nil; return a }
+        historyFile.deleteSetAside()
+        historyWork?.cancel(); commitHistory()
+    }
 
     // MARK: notifications
     func rule(for app: String) -> AppRule? {
@@ -196,9 +262,14 @@ final class Store: ObservableObject {
         }
     }
 
-    func handle(app: String, title: String, subtitle: String, body: String) {
-        guard config.enabled else { return }
-        if verbose { print("BANNER app=\(app) | title=\(title) | subtitle=\(subtitle) | body=\(body)"); fflush(stdout) }
+    /// Returns whether the alert's banner should be closed.
+    @discardableResult
+    func handle(app: String, title: String, subtitle: String, body: String, source: AlertGate.Source) -> Bool {
+        guard config.enabled else { return false }
+        if verbose {
+            print(logsText ? "BANNER app=\(app) | title=\(title) | subtitle=\(subtitle) | body=\(body)"
+                           : "BANNER app=\(app) | title=\(title.count) characters | body=\(body.count) characters"); fflush(stdout)
+        }
         let named = rule(for: app)
         let r: AppRule? = named ?? (config.other.enabled ? config.other : nil)
 
@@ -209,8 +280,13 @@ final class Store: ObservableObject {
                 if config.seenNames.count > 60 { config.seenNames.removeLast(config.seenNames.count - 60) }
             }
             // Apps without an entry are ignored unless you chose to list them or "All other apps" is on.
-            if !config.listUnconfigured && !config.other.enabled { return }
+            if !config.listUnconfigured && !config.other.enabled { return false }
         }
+        let key = app.lowercased(), time = now()
+        // Only apps with their own entry have their banners closed.
+        let mayClose = named.map { $0.enabled && (config.dismissBanners || $0.dismissBanner) } ?? false
+        if let delivered = gate.copyDelivered(app: key, title: title, body: body, source: source, now: time) { return mayClose && delivered }
+
         var rec = AlertRecord(app: app)
         if config.savePreview { rec.title = title.isEmpty ? nil : title; rec.body = body.isEmpty ? nil : String(body.prefix(140)) }
         alerts.insert(rec, at: 0)
@@ -220,18 +296,24 @@ final class Store: ObservableObject {
         watchInputIfInFront(app)
         saveHistory()
 
-        guard let r, r.enabled else { return }
-        // The same app alerting twice within 1.5s (e.g. a banner plus a direct alert) plays once.
-        let key = app.lowercased()
-        if let t = lastEffect[key], Date().timeIntervalSince(t) < 1.5 { return }
-        if lastEffect.count > 64 { lastEffect = lastEffect.filter { Date().timeIntervalSince($0.value) < 1.5 } }
-        lastEffect[key] = Date()
-        let hit = r.rules.first { Self.matches($0, title: title, subtitle: subtitle, body: body) }
-        if verbose { print("ACTION sound=\(hit?.sound ?? r.sound) soundOn=\(hit != nil || r.soundOn) flash=\(hit?.flash ?? r.flashOn) rule=\(hit?.text ?? "-")"); fflush(stdout) }
-        if config.playSounds, hit != nil || r.soundOn { player.play(hit?.sound ?? r.sound, volume: r.volume) }
-        let color = NSColor(hex: r.colorHex)
-        if hit?.flash ?? r.flashOn, !watcher.displayAsleep { flash(r, name: app) }
-        blinkIcon(color, app: app)
+        // Rules come first, so an important message still gets through right after a routine one.
+        var delivered = false
+        if let r, r.enabled {
+            let index = r.rules.firstIndex { Self.matches($0, title: title, subtitle: subtitle, body: body) }
+            let hit = index.map { r.rules[$0] }, priority = index ?? AlertGate.routine
+            let wantsSound = config.playSounds && (hit != nil || r.soundOn), wantsFlash = hit?.flash ?? r.flashOn
+            let allowed = gate.allows(app: key, priority: priority, now: time)
+            let sounds = allowed && wantsSound, flashes = allowed && wantsFlash && !displayAsleep()
+            if sounds { playSound(hit?.sound ?? r.sound, r.volume) }
+            if flashes { showFlash(r, app) }
+            if sounds || flashes { gate.effectStarted(app: key, priority: priority, now: time) }
+            // A skipped sound or flash leaves the banner up, so nothing goes by unnoticed.
+            delivered = sounds || flashes || !(wantsSound || wantsFlash)
+            if verbose { print("ACTION sound=\(sounds) flash=\(flashes) rule=\(index.map { String($0 + 1) } ?? "-") closeBanner=\(mayClose && delivered)"); fflush(stdout) }
+            blinkIcon(NSColor(hex: r.colorHex), app: app)
+        }
+        gate.remember(app: key, title: title, body: body, source: source, delivered: delivered, now: time)
+        return mayClose && delivered
     }
 
     /// Direct alerts from scripts: appchime://alert?app=Visual%20Studio%20Code&title=...&body=...
@@ -241,7 +323,7 @@ final class Store: ObservableObject {
         func q(_ n: String) -> String { items.first { $0.name == n }?.value ?? "" }
         let app = q("app")
         guard !app.isEmpty else { return }
-        handle(app: app, title: q("title"), subtitle: "", body: q("body"))
+        handle(app: app, title: q("title"), subtitle: "", body: q("body"), source: .script)
     }
 
     func flash(_ r: AppRule, name: String) {
