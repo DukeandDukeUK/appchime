@@ -69,10 +69,11 @@ func jpegSegments(_ d: [UInt8]) -> [Segment] {
     guard d.count > 4, d[0] == 0xFF, d[1] == 0xD8 else { fail("not a JPEG") }
     var out = [Segment(marker: 0xD8, bytes: d[0..<2])]
     var i = 2
-    while i + 4 <= d.count {
+    while i + 2 <= d.count {
         guard d[i] == 0xFF else { fail("bad JPEG marker at \(i)") }
         let m = d[i + 1]
         if m == 0xD9 { out.append(Segment(marker: m, bytes: d[i..<(i + 2)])); i += 2; break }
+        guard i + 4 <= d.count else { fail("truncated JPEG segment") }
         let len = Int(d[i + 2]) << 8 | Int(d[i + 3])
         var end = i + 2 + len
         if m == 0xDA {
