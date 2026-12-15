@@ -4,7 +4,7 @@
 
 macOS plays the same alert sound for almost every app, so when something pings you, you can't tell whether it was Slack, Mail, Messages or your calendar without looking. AppChime watches the notification banners macOS shows and, when one appears, plays a sound and flashes the screen in a color you chose for that app.
 
-![AppChime's menu showing recent alerts](docs/screenshot-menu.png)
+![AppChime's menu showing recent alerts, each with its app's icon](docs/screenshot-menu.png)
 
 - **Its own sound per app.** Pick one of the macOS sounds, or choose your own audio file. AppChime copies the file into its own folder, so it keeps working if you move or delete the original.
 - **Volume boost.** Each app has a volume from 10% up to 200%.
@@ -21,7 +21,11 @@ macOS plays the same alert sound for almost every app, so when something pings y
 - **Start at login.**
 - **Gentle on the battery.** AppChime does nothing between notifications: macOS wakes it when a banner appears. A light self-check runs every 20 seconds while you are using the Mac and every 5 minutes when you are away, and it stops while the display sleeps.
 
-![AppChime settings for one app](docs/screenshot-settings.png)
+![AppChime settings for one app, with Test Sound and a small picture of its screen flash](docs/screenshot-settings.png)
+
+![Recent Alerts grouped by app, with a count beside each app](docs/screenshot-menu-grouped.png)
+
+![The History page in Settings, listing recent alerts](docs/screenshot-history.png)
 
 ![A screen flash in the app's color](docs/screenshot-flash.png)
 
