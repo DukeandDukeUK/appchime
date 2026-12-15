@@ -84,15 +84,16 @@ struct MenuView: View {
                 Spacer()
                 Button { grouped.toggle() } label: { Image(systemName: grouped ? "square.stack.fill" : "list.bullet") }
                     .buttonStyle(.plain).help(grouped ? "Show every alert" : "Group by app")
-                if !store.alerts.isEmpty { Button("Clear") { store.clearHistory() }.buttonStyle(.link) }
+                if !store.menuAlerts.isEmpty { Button("Clear") { store.clearMenu() }.buttonStyle(.link) }
             }
-            if store.alerts.isEmpty {
+            if store.menuAlerts.isEmpty {
                 Text("No alerts yet. Notifications you receive show up here.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 // The menu grows to fit the alerts; it only scrolls when they'd run off the screen.
-                let groups = Dictionary(grouping: store.alerts, by: { $0.app })
-                let shown = Array(store.alerts.lazy.filter { !grouped || groups[$0.app]?.first?.id == $0.id }.prefix(80))
+                let current = store.menuAlerts
+                let groups = Dictionary(grouping: current, by: { $0.app })
+                let shown = Array(current.lazy.filter { !grouped || groups[$0.app]?.first?.id == $0.id }.prefix(80))
                 let maxH = max(240, (NSScreen.main?.visibleFrame.height ?? 800) - 220)
                 let estimated = CGFloat(shown.count) * (store.config.savePreview ? 76 : 42)
                 if estimated <= maxH {
@@ -432,7 +433,7 @@ struct HistoryView: View {
     var body: some View {
         VStack {
             HStack {
-                TextField("Search recent alerts", text: $search.query).textFieldStyle(.roundedBorder)
+                TextField("Search history", text: $search.query).textFieldStyle(.roundedBorder)
                 Button("Clear History") { store.clearHistory() }.disabled(store.alerts.isEmpty)
             }.padding([.horizontal, .top])
             List {
@@ -449,7 +450,7 @@ struct HistoryView: View {
                         Text(a.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-            }.overlay { if store.alerts.isEmpty { Text("No recent alerts").foregroundStyle(.secondary) } }
+            }.overlay { if store.alerts.isEmpty { Text("No alerts in history").foregroundStyle(.secondary) } }
         }
     }
 }

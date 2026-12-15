@@ -16,7 +16,11 @@ final class Store: ObservableObject {
     static let starterSounds = ["Glass", "Hero", "Ping", "Submarine", "Funk", "Purr", "Bottle", "Blow", "Frog", "Morse", "Pop", "Sosumi"]
 
     @Published var config = Config() { didSet { scheduleSave() } }
+    /// Settings → History, newest first.
     @Published var alerts: [AlertRecord] = []
+    static let historyLimit = 100
+    /// The dropdown menu: alerts not yet cleared by you or by switching to their app.
+    var menuAlerts: [AlertRecord] { alerts.filter { $0.cleared != true } }
     @Published var unread = 0 {
         didSet { if unread == 0 { pending.removeAll(); stopInputWatch(); if iconColor != nil { iconColor = nil } } }
     }
@@ -73,17 +77,15 @@ final class Store: ObservableObject {
         let names = [front.localizedName, front.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 }
         return names.contains { $0.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
     }
-    /// Alerts from the app now in front are seen: they leave the list, and the bell falls back to the newest alert still unseen.
+    /// Alerts from the app now in front are seen: they leave the menu but stay in History, and the bell falls back to the newest alert still unseen.
     private func markSeen(_ front: NSRunningApplication) {
-        guard config.clearOnAppFocus, !(pending.isEmpty && alerts.isEmpty) else { return }
+        guard config.clearOnAppFocus, !(pending.isEmpty && menuAlerts.isEmpty) else { return }
         var verdict: [String: Bool] = [:]
         func isFront(_ name: String) -> Bool {
             if let v = verdict[name] { return v }
             let v = isApp(front, named: name); verdict[name] = v; return v
         }
-        let listed = alerts.count
-        alerts.removeAll { isFront($0.app) }
-        if alerts.count != listed { saveHistory() }
+        let delisted = clearFromMenu(where: isFront)
         var removed = 0
         for app in pending.keys.filter(isFront) {
             removed += pending.removeValue(forKey: app)?.count ?? 0
@@ -92,10 +94,19 @@ final class Store: ObservableObject {
             unread = max(0, unread - removed)
             iconColor = pending.values.max { $0.sequence < $1.sequence }?.color
         }
-        if verbose, removed > 0 || alerts.count != listed {
-            print("SEEN front=\(front.localizedName ?? "?") cleared=\(removed) delisted=\(listed - alerts.count) unread=\(unread) bellColored=\(iconColor != nil)"); fflush(stdout)
+        if verbose, removed > 0 || delisted > 0 {
+            print("SEEN front=\(front.localizedName ?? "?") cleared=\(removed) delisted=\(delisted) unread=\(unread) bellColored=\(iconColor != nil)"); fflush(stdout)
         }
     }
+    @discardableResult
+    func clearFromMenu(where matches: (String) -> Bool) -> Int {
+        var list = alerts, n = 0
+        for i in list.indices where list[i].cleared != true && matches(list[i].app) { list[i].cleared = true; n += 1 }
+        if n > 0 { alerts = list; saveHistory() }
+        return n
+    }
+    /// The menu's Clear button. History keeps the alerts.
+    func clearMenu() { clearFromMenu { _ in true }; unread = 0 }
     /// The app was already in front when it alerted: count it as seen at your next click or keypress there.
     private func watchInputIfInFront(_ app: String) {
         guard config.clearOnAppFocus, inputWatch == nil,
@@ -158,7 +169,7 @@ final class Store: ObservableObject {
         case .missing, .damaged: historyUnsaved = false
         case .ok(let a):
             let ids = Set(alerts.map(\.id))
-            alerts = Array((alerts + a.filter { !ids.contains($0.id) }).prefix(200)); historyUnsaved = false
+            alerts = Array((alerts + a.filter { !ids.contains($0.id) }).prefix(Self.historyLimit)); historyUnsaved = false
         case .blocked: historyUnsaved = true
         }
     }
@@ -290,7 +301,7 @@ final class Store: ObservableObject {
         var rec = AlertRecord(app: app)
         if config.savePreview { rec.title = title.isEmpty ? nil : title; rec.body = body.isEmpty ? nil : String(body.prefix(140)) }
         alerts.insert(rec, at: 0)
-        if alerts.count > 200 { alerts.removeLast(alerts.count - 200) }
+        if alerts.count > Self.historyLimit { alerts.removeLast(alerts.count - Self.historyLimit) }
         unread += 1
         pending[app, default: Pending()].count += 1
         watchInputIfInFront(app)

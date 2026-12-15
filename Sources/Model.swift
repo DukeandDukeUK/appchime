@@ -117,6 +117,8 @@ struct AlertRecord: Codable, Identifiable, Hashable {
     var app: String
     var title: String?
     var body: String?
+    /// Cleared from the dropdown menu. It stays in Settings → History.
+    var cleared: Bool?
 }
 
 extension NSColor {
