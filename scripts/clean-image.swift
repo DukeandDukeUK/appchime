@@ -1,6 +1,7 @@
 // Makes published pictures safe to share: converts to sRGB, optionally resizes, and writes a PNG or
 // JPEG that carries no ICC profile, Exif, XMP or other metadata (a display's ICC profile can hold its
-// serial number). Also checks files that are already written.
+// serial number). A picture without an alpha channel is written without one. Also checks files that
+// are already written.
 //
 //   clean-image <in> <out.png|out.jpg> [--width N] [--quality 0.0-1.0]
 //   clean-image --verify <file>...      lists every PNG chunk / JPEG segment; fails on anything else
@@ -191,8 +192,10 @@ let w = width ?? image.width
 let h = Int((Double(image.height) * Double(w) / Double(image.width)).rounded())
 let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 // Drawing into an sRGB context converts from whatever profile the input carried.
+// A picture without an alpha channel stays without one (a PNG with no transparency).
+let opaque = isJPEG || [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
 guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: srgb,
-                          bitmapInfo: (isJPEG ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast).rawValue)
+                          bitmapInfo: (opaque ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast).rawValue)
 else { fail("cannot make sRGB context") }
 ctx.interpolationQuality = .high
 if isJPEG { ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h)) }

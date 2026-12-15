@@ -23,7 +23,7 @@ macOS plays the same alert sound for almost every app, so when something pings y
 
 ![AppChime settings for one app, with Test Sound and a small picture of its screen flash](docs/screenshot-settings.png)
 
-![Recent Alerts grouped by app, with a count beside each app](docs/screenshot-menu-grouped.png)
+![Recent Alerts grouped by app: one row per app, with a count beside each app that has more than one alert](docs/screenshot-menu-grouped.png)
 
 ![The History page in Settings, listing recent alerts](docs/screenshot-history.png)
 

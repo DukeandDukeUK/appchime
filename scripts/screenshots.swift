@@ -94,21 +94,26 @@ enum Screenshots {
             draw(rep)
             return rep
         }
-        /// corner > 0 rounds the picture's corners (transparent outside), like the menu's panel.
-        func save(_ rep: NSBitmapImageRep, _ name: String, corner: CGFloat = 0) {
-            var rep = rep
-            if corner > 0 {
-                let src = rep
-                rep = bitmap(src.size) { dst in
-                    NSGraphicsContext.saveGraphicsState()
-                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: dst)
-                    NSBezierPath(roundedRect: NSRect(origin: .zero, size: src.size), xRadius: corner, yRadius: corner).addClip()
-                    src.draw(in: NSRect(origin: .zero, size: src.size))
-                    NSGraphicsContext.restoreGraphicsState()
-                }
+        /// Every picture is flattened onto the opaque light window background and saved without an alpha
+        /// channel. Parts SwiftUI leaves transparent (such as the History page's search bar) would otherwise
+        /// show whatever is behind the picture, e.g. a dark band in dark mode.
+        func save(_ src: NSBitmapImageRep, _ name: String) {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: src.pixelsWide, pixelsHigh: src.pixelsHigh,
+                                       bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                                       colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 32)!
+                .retagging(with: .sRGB)!
+            rep.size = src.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+                NSColor.windowBackgroundColor.setFill()
+                NSRect(origin: .zero, size: src.size).fill()
             }
+            src.draw(in: NSRect(origin: .zero, size: src.size), from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: false, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
             try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(name))
-            print("wrote", name, rep.pixelsWide, "x", rep.pixelsHigh)
+            print("wrote", name, rep.pixelsWide, "x", rep.pixelsHigh, rep.hasAlpha ? "WITH ALPHA" : "opaque")
         }
 
         /// A window that always draws as the active, key window, so controls show their normal (not dimmed) look.
@@ -136,7 +141,7 @@ enum Screenshots {
             v.subviews.forEach(plainSelection)
         }
         /// height 0 = as tall as the view wants.
-        func shoot<V: View>(_ view: V, size: NSSize, name: String, corner: CGFloat = 0, prepare: () -> Void = {}) {
+        func shoot<V: View>(_ view: V, size: NSSize, name: String, prepare: () -> Void = {}) {
             demo(); prepare()
             let host = NSHostingView(rootView: view.environmentObject(store).defaultAppStorage(defaults))
             let start = NSSize(width: size.width, height: size.height > 0 ? size.height : 400)
@@ -155,7 +160,7 @@ enum Screenshots {
             plainSelection(host)
             RunLoop.main.run(until: Date().addingTimeInterval(0.5))
             host.layoutSubtreeIfNeeded()
-            save(bitmap(host.bounds.size) { host.cacheDisplay(in: host.bounds, to: $0) }, name, corner: corner)
+            save(bitmap(host.bounds.size) { host.cacheDisplay(in: host.bounds, to: $0) }, name)
             win.orderOut(nil)
         }
 
@@ -163,9 +168,9 @@ enum Screenshots {
         // The menu's height fits its content, as the real menu does.
         func menu() -> some View { MenuView().background(Color(nsColor: .windowBackgroundColor)) }
         defaults.register(defaults: ["groupAlerts": false])
-        shoot(menu(), size: NSSize(width: 340, height: 0), name: "screenshot-menu.png", corner: 12)
+        shoot(menu(), size: NSSize(width: 340, height: 0), name: "screenshot-menu.png")
         defaults.register(defaults: ["groupAlerts": true])
-        shoot(menu(), size: NSSize(width: 340, height: 0), name: "screenshot-menu-grouped.png", corner: 12)
+        shoot(menu(), size: NSSize(width: 340, height: 0), name: "screenshot-menu-grouped.png")
         // 2. Settings for one app: Test Sound, the small flash picture and Preview Full Size.
         shoot(SettingsView(), size: NSSize(width: 780, height: 1196), name: "screenshot-settings.png")
         // 3. The History page.

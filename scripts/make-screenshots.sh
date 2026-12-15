@@ -17,3 +17,8 @@ for f in "$TMP"/raw/*.png; do
   "$TMP/clean-image" "$f" "docs/${f:t}"
 done
 "$TMP/clean-image" --verify docs/*.png
+# No picture may have transparency: it would show as a dark band on a dark page.
+for f in docs/*.png; do
+  if sips -g hasAlpha "$f" | grep -q 'hasAlpha: yes'; then echo "FAIL $f has an alpha channel" >&2; exit 1; fi
+done
+echo "OK no alpha channel in docs/*.png"
